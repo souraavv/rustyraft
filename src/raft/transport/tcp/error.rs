@@ -1,5 +1,6 @@
+use std::{fmt, net::SocketAddr};
 
-use std::fmt;
+use crate::raft::ServerId;
 
 #[derive(Debug)]
 pub enum TcpTransportError {
@@ -22,6 +23,10 @@ pub enum TcpTransportError {
 
     /// An unexpected peer was encountered.
     UnknownPeer(String),
+
+    DuplicatePeerId(ServerId),
+    DuplicatePeerAddress(SocketAddr),
+    LocalPeerConfigured(ServerId),
     /// An underlying I/O operation failed.
     Io(std::io::Error),
 }
@@ -32,6 +37,30 @@ impl fmt::Display for TcpTransportError {
         formatter: &mut fmt::Formatter<'_>,
     ) -> fmt::Result {
         match self {
+            Self::DuplicatePeerAddress(address) => {
+                write!(
+                    formatter, 
+                    "Duplicate peer address {:?}",
+                    address
+                )
+            }
+
+            Self::DuplicatePeerId(peer_id) => {
+                write!(
+                    formatter,
+                    "duplicate peer server ID: {:?}",
+                    peer_id
+                )
+            }
+
+            Self::LocalPeerConfigured(server_id) => {
+                write!(
+                    formatter,
+                    "local server {:?} cannot be configured as a peer",
+                    server_id
+                )
+            }
+
             Self::ConnectionFailed(message) => {
                 write!(
                     formatter,

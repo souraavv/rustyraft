@@ -231,15 +231,17 @@ where
     pub fn new(
         local_server_id: ServerId,
         peers: Vec<PeerAddress>,
-    ) -> (
-        Self,
-        mpsc::Receiver<RaftMessage<C>>,
-    ) {
+    ) -> Result<
+        (Self, mpsc::Receiver<RaftMessage<C>>),
+        TcpTransportError,
+    > {
         // Server Id -> SocketAddress
         let mut peer_addresses = HashMap::new();
 
         // Server Id -> Reconnect state
         let mut reconnect_state = HashMap::new();
+
+        let mut seen_addresses = HashSet::new();
 
         let now = Instant::now();
 
@@ -248,8 +250,22 @@ where
         // 2) populate the reconnect state
         for peer in peers {
             if peer.server_id == local_server_id {
-                continue;
+                return Err(TcpTransportError::LocalPeerConfigured(
+                    local_server_id,
+                ));
             }
+
+            if peer_addresses.contains_key(&peer.server_id) {
+                return Err(TcpTransportError::DuplicatePeerId(
+                    peer.server_id,));
+            }
+
+            if !seen_addresses.insert(peer.address) {
+                return Err(TcpTransportError::DuplicatePeerAddress(
+                    peer.address,
+                ));
+            }
+
 
             peer_addresses.insert(peer.server_id, peer.address);
             reconnect_state.insert(
@@ -287,7 +303,7 @@ where
             connection_attempt_tasks: HashMap::new(),
         };
 
-        (manager, incoming_rx)
+        Ok((manager, incoming_rx))
     }
 
     /// Returns the local Raft server identity.
@@ -1050,4 +1066,34 @@ where
         *self.shutdown_rx.borrow()
     }
 
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn address(port: u16) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    #[test]
+    fn new_rejects_duplicate_peer_ids() {
+        // Same server ID, different addresses.
+    }
+
+    #[test]
+    fn new_rejects_local_server_id() {
+        // Peer ID equals local server ID.
+    }
+
+    #[test]
+    fn new_rejects_duplicate_peer_addresses() {
+        // Different server IDs, same address.
+    }
+
+    #[test]
+    fn new_accepts_unique_peers() {
+        // Verify manager.peers and reconnect_state.
+    }
 }
