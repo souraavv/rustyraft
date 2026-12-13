@@ -7,7 +7,8 @@ Run from the repository root:
 
 Each run builds the binary, starts an isolated local cluster, submits a
 command to the elected leader, waits for commitment, verifies command status
-on every node, and checks that a follower rejects a write.
+on every node, and exercises crash recovery. The 15-node run also performs
+seeded multi-node chaos rounds.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -35,6 +37,7 @@ HTTP_PORT_BASE = 3000
 LEADER_TIMEOUT_SECONDS = 30.0
 COMMIT_TIMEOUT_SECONDS = 20.0
 HTTP_TIMEOUT_SECONDS = 1.5
+CHAOS_SEED = 15015
 
 
 class E2EFailure(RuntimeError):
@@ -1061,6 +1064,110 @@ def verify_no_quorum_safety(
     return leader_id
 
 
+def stress_random_node_failures(
+    node_count: int,
+    leader_id: int,
+    command_records: List[Dict[str, Any]],
+    processes: Dict[int, subprocess.Popen],
+    log_streams: Dict[int, Any],
+    log_paths: Dict[int, Path],
+) -> int:
+    """Randomly crash a quorum-safe subset, commit, and recover it."""
+    rng = random.Random(CHAOS_SEED)
+    binary = Path(processes[leader_id].args[0])
+    data_root = log_paths[leader_id].parent
+    max_failed_nodes = node_count // 2
+
+    say(
+        "[CHAOS] Running 3 seeded failure rounds (seed {})...".format(
+            CHAOS_SEED
+        )
+    )
+    for round_number in range(1, 4):
+        failed_nodes = rng.sample(
+            range(1, node_count + 1),
+            rng.randint(1, max_failed_nodes),
+        )
+        say(
+            "[CHAOS] Round {}: hard-crashing nodes {}; {} remain...".format(
+                round_number,
+                sorted(failed_nodes),
+                node_count - len(failed_nodes),
+            )
+        )
+        hard_kill_nodes(failed_nodes, processes, log_streams)
+
+        live_nodes = [
+            node_id for node_id in range(1, node_count + 1)
+            if processes[node_id].poll() is None
+        ]
+        if len(live_nodes) < node_count // 2 + 1:
+            raise E2EFailure(
+                "Chaos round {} left fewer than a majority alive.".format(
+                    round_number
+                )
+            )
+
+        leader_id = wait_for_stable_leader_subset(
+            node_count,
+            live_nodes,
+            processes,
+            "chaos round {} failover".format(round_number),
+        )
+        request_id = "chaos-{}-{}-{}".format(
+            round_number, int(time.time()), os.getpid()
+        )
+        record = submit_and_verify_on_nodes(
+            leader_id,
+            request_id,
+            "CHAOS_COMMIT_{}".format(round_number),
+            live_nodes,
+            processes,
+        )
+        command_records.append(record)
+
+        rng.shuffle(failed_nodes)
+        say(
+            "[CHAOS] Round {}: restarting nodes in order {}...".format(
+                round_number, failed_nodes
+            )
+        )
+        for node_id in failed_nodes:
+            start_node(
+                binary,
+                node_id,
+                node_count,
+                data_root,
+                processes,
+                log_streams,
+                log_paths,
+            )
+
+        leader_id = wait_for_stable_leader(
+            node_count,
+            processes,
+            "chaos round {} recovery".format(round_number),
+        )
+        passed, details = wait_for_commands_on_nodes(
+            [record],
+            list(range(1, node_count + 1)),
+            processes,
+        )
+        if not passed:
+            raise E2EFailure(
+                "Chaos round {} did not replicate its committed request "
+                "after recovery: {}".format(
+                    round_number, json.dumps(details, sort_keys=True)
+                )
+            )
+        say(
+            "      PASS: chaos round {} recovered and replicated its write"
+            .format(round_number)
+        )
+
+    return leader_id
+
+
 def audit_election_safety(log_paths: Dict[int, Path]) -> None:
     """Fail if different node IDs announce leadership in the same term."""
     ansi = re.compile(r"\x1b\[[0-9;]*m")
@@ -1441,6 +1548,16 @@ def run_test(repo: Path, node_count: int) -> int:
             log_paths,
         )
 
+        if node_count == 15:
+            leader_id = stress_random_node_failures(
+                node_count,
+                leader_id,
+                command_records,
+                processes,
+                log_streams,
+                log_paths,
+            )
+
         failover_rounds = 2 if node_count < 15 else 3
         for round_number in range(2, failover_rounds + 2):
             leader_id = stress_leader_crash(
@@ -1533,6 +1650,8 @@ def run_test(repo: Path, node_count: int) -> int:
         say("Follower hard-crash test:  PASS")
         say("Leader failover tests:     PASS")
         say("No-quorum commit safety:   PASS")
+        if node_count == 15:
+            say("Random chaos recovery:     PASS")
         say("Election-safety log audit: PASS")
         say("Single-node restart check: PASS")
         say(
