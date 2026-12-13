@@ -1073,7 +1073,7 @@ where
 mod tests {
     use super::*;
 
-    fn address(port: u16) -> SocketAddr {
+    pub(super) fn address(port: u16) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], port))
     }
 
@@ -1096,4 +1096,32 @@ mod tests {
     fn new_accepts_unique_peers() {
         // Verify manager.peers and reconnect_state.
     }
+}
+
+#[test]
+fn lower_id_owns_outbound_connection() {
+    let node1 = ServerId::new(1);
+    let node2 = ServerId::new(2);
+
+    let (manager1, _) = TcpConnectionManager::<String>::new(
+        node1,
+        vec![PeerAddress {
+            server_id: node2,
+            address: tests::address(8002),
+        }],
+    )
+    .expect("valid peer configuration");
+
+    let (manager2, _) = TcpConnectionManager::<String>::new(
+        node2,
+        vec![PeerAddress {
+            server_id: node1,
+            address: tests::address(8001),
+        }],
+    )
+    .expect("valid peer configuration");
+
+    assert!(manager1.owns_outbound_connection(node2));
+
+    assert!(!manager2.owns_outbound_connection(node1));
 }
