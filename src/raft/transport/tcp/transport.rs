@@ -199,7 +199,7 @@ where
         // The connection manager owns established connections
         // and the incoming Raft message queue.
         let (connection_manager, incoming_rx) =
-            TcpConnectionManager::new(local_server_id, peers);
+            TcpConnectionManager::new(local_server_id, peers)?;
 
         Ok(Self {
             local_server_id,

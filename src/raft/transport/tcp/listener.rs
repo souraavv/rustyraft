@@ -1,12 +1,15 @@
 //! TCP listener for incoming Raft peer connections.
 
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use tokio::net::TcpListener;
+use tokio::net::{TcpStream, TcpListener};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{timeout, sleep};
 
 use crate::raft::state::ServerId;
 
@@ -14,6 +17,26 @@ use super::connection::TcpConnection;
 use super::error::TcpTransportError;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const ACCEPT_BACKOFF_INITIAL: Duration = Duration::from_millis(100);
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(5);
+
+trait AcceptConnection: Send + 'static {
+    fn accept(
+        &mut self
+    ) -> Pin<Box<dyn Future<Output = io::Result<(TcpStream, SocketAddr)>,>
+            + Send + '_,>,>;
+}
+
+
+impl AcceptConnection for TcpListener {
+    fn accept(
+        &mut self
+    ) -> Pin<Box<dyn Future<Output = io::Result<(TcpStream, SocketAddr)>,>
+            + Send + '_,>,>
+    {
+        Box::pin(TcpListener::accept(self))
+    }
+}
 
 pub struct TcpListenerService {
     /// Identity of the local Raft server.
