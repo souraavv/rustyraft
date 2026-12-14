@@ -558,3 +558,112 @@ async fn tcp_transport_delivers_multiple_messages_over_one_connection()
 
     node2_task.abort();
 }
+
+
+#[tokio::test(
+    flavor = "multi_thread",
+    worker_threads = 4
+)]
+async fn tcp_transport_rejects_message_with_invalid_sender() {
+    let node1 = ServerId::new(1);
+    let node2 = ServerId::new(2);
+    let node3 = ServerId::new(3);
+
+    let address1 = reserve_address().await;
+    let address2 = reserve_address().await;
+
+    let mut transport1 =
+        TcpTransport::<String>::bind(
+            node1,
+            address1,
+            vec![
+                PeerAddress {
+                    server_id: node2,
+                    address: address2,
+                },
+            ],
+        )
+        .await
+        .expect("failed to bind node1");
+
+    let mut transport2 =
+        TcpTransport::<String>::bind(
+            node2,
+            address2,
+            vec![
+                PeerAddress {
+                    server_id: node1,
+                    address: address1,
+                },
+            ],
+        )
+        .await
+        .expect("failed to bind node2");
+
+    let (received_tx, mut received_rx) =
+        tokio::sync::mpsc::channel(1);
+
+    // Continuously receive messages on node2.
+    let receiver_task = tokio::spawn(async move {
+        while let Some(message) =
+            transport2.receive_message().await
+        {
+            if received_tx.send(message).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    // Establish the legitimate node1 -> node2 connection.
+    timeout(
+        Duration::from_secs(3),
+        async {
+            loop {
+                transport1.maintain_connections().await;
+
+                if transport1.connection_manager().len() == 1 {
+                    break;
+                }
+
+                sleep(Duration::from_millis(10)).await;
+            }
+        },
+    )
+    .await
+    .expect("connection establishment timed out");
+
+    // Node1 is connected, but falsely claims to be node3.
+    let forged_message =
+        RaftMessage::new(
+            node3,
+            node2,
+            RaftMessagePayload::AppendEntries(
+                AppendEntriesRequest {
+                    term: Term::new(1),
+                    leader_id: node3,
+                    prev_log_index: LogIndex::ZERO,
+                    prev_log_term: Term::ZERO,
+                    entries: vec![],
+                    leader_commit: LogIndex::ZERO,
+                },
+            ),
+        );
+
+    transport1
+        .send_message(forged_message)
+        .await
+        .expect("failed to send forged message");
+
+    // The forged message must never reach the receiver.
+    assert!(
+        timeout(
+            Duration::from_millis(500),
+            received_rx.recv(),
+        )
+        .await
+        .is_err(),
+        "message with forged sender must not be delivered",
+    );
+
+    receiver_task.abort();
+}
