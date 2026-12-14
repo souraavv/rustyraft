@@ -753,8 +753,11 @@ where
         // The task also receives handles for incoming messages
         // and connection events.
         
+        let local_server_id = self.local_server_id;
+
         let reader_task = tokio::spawn(async move {
             Self::run_reader(
+                local_server_id,
                 peer_id,
                 connection_id,
                 read_half,
@@ -810,6 +813,7 @@ where
     /// Successfully decoded messages are sent to the central
     /// incoming channel.
     async fn run_reader(
+        local_server_id: ServerId,
         peer_id: ServerId,
         connection_id: u64,
         mut read_half: tokio::net::tcp::OwnedReadHalf,
@@ -826,7 +830,9 @@ where
                 biased;
 
                 _ = shutdown_rx.changed() => break,
-                result = TcpConnection::read_frame(&mut read_half) => result,
+                result = TcpConnection::read_frame::<_, RaftMessage<C>>(
+                    &mut read_half
+                ) => result,
             };
 
             let message = match result {
@@ -845,7 +851,34 @@ where
                 }
             };
 
+            if message.from != peer_id {
+                tracing::warn!(
+                    local_server_id = local_server_id.value(),
+                    expected_sender = peer_id.value(),
+                    actual_sender = message.from.value(),
+                    connection_id,
+                    "Rejecting Raft message: sender does not match connection"
+                );
+
+                break;
+            }   
+
+            // Validate the intended recipient.
+            if message.to != local_server_id {
+                tracing::warn!(
+                    local_server_id = local_server_id.value(),
+                    peer_id = peer_id.value(),
+                    actual_recipient = message.to.value(),
+                    connection_id,
+                    "Rejecting Raft message: recipient does not match local node"
+                );
+
+                break;
+            }
+
             let sent = tokio::select! {
+                // select loop to poll branches in the order they are written
+                // rather than tokio default randomized polling order
                 biased;
 
                 _ = shutdown_rx.changed() => false,
