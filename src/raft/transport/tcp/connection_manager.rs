@@ -870,7 +870,7 @@ where
                     peer_id = peer_id.value(),
                     actual_recipient = message.to.value(),
                     connection_id,
-                    "Rejecting Raft message: recipient does not match local node"
+                    "Rejecting Raft msg: recipient does not match local node"
                 );
 
                 break;
